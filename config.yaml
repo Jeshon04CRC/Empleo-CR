@@ -1,0 +1,99 @@
+# =====================================================================
+#  Configuración del bot de empleos tech en Costa Rica
+#  Editá este archivo directo en GitHub (ícono del lápiz) y guardá:
+#  la próxima corrida ya usa los cambios.
+# =====================================================================
+
+telegram:
+  max_per_run: 25        # máximo de ofertas por corrida (el resto sale en la siguiente)
+  delay_seconds: 3.2     # pausa entre mensajes (Telegram limita ~20 msg/min en grupos)
+  first_run_sample: 10   # en la primera corrida solo manda estas, el resto lo marca como visto
+
+keep_days: 45            # cuánto tiempo recordar ofertas ya enviadas
+
+# ---------------------------------------------------------------------
+# LinkedIn: la fuente principal. Cubre casi todas las empresas en CR.
+# Cada palabra clave es una búsqueda separada (últimas 24 h).
+# ---------------------------------------------------------------------
+linkedin:
+  enabled: true
+  location: "Costa Rica"
+  geo_id: 101739942      # id de Costa Rica en LinkedIn
+  hours_back: 24
+  pages_per_keyword: 2   # 25 resultados por página
+  keywords:
+    - software engineer
+    - developer
+    - desarrollador
+    - frontend
+    - backend
+    - full stack
+    - data engineer
+    - data analyst
+    - data scientist
+    - machine learning
+    - QA automation
+    - DevOps
+    - cloud engineer
+    - SRE
+    - cybersecurity
+    - mobile developer
+    - IT support
+    - soporte técnico
+    - network engineer
+    - Salesforce
+    - SAP
+    - intern software   # pasantías / internships
+
+# ---------------------------------------------------------------------
+# Computrabajo CR: portal local, categoría Informática y Telecom.
+# Agarra empresas ticas que no publican en LinkedIn.
+# ---------------------------------------------------------------------
+computrabajo:
+  enabled: true
+  pages: 2
+  urls:
+    - https://cr.computrabajo.com/empleos-de-informatica-y-telecom
+
+# ---------------------------------------------------------------------
+# Empresas grandes con API propia. Traen TODAS sus vacantes en CR y el
+# filtro "include_title" de abajo deja pasar solo las tech.
+# ---------------------------------------------------------------------
+amazon:
+  enabled: true
+
+# Workday: pegá la URL de la página de empleos de la empresa
+workday:
+  - { name: Intel,    url: "https://intel.wd1.myworkdayjobs.com/External" }
+  - { name: HP,       url: "https://hp.wd5.myworkdayjobs.com/ExternalCareerSite" }
+  - { name: Broadcom, url: "https://broadcom.wd1.myworkdayjobs.com/External_Career" }
+  - { name: Akamai,   url: "https://akamai.wd1.myworkdayjobs.com/akamaicareers" }
+  - { name: Equifax,  url: "https://equifax.wd5.myworkdayjobs.com/External" }
+  - { name: Fiserv,   url: "https://fiserv.wd5.myworkdayjobs.com/EXT" }
+
+# ATS con API pública. "slug" es el nombre de la empresa en la URL:
+#   boards.greenhouse.io/<slug>   jobs.lever.co/<slug>
+#   jobs.ashbyhq.com/<slug>       jobs.smartrecruiters.com/<slug>
+# latam: true -> también incluye puestos remotos "LATAM"
+greenhouse: []
+#  - { name: EjemploCo, slug: ejemploco }
+lever: []
+ashby: []
+smartrecruiters: []
+
+# ---------------------------------------------------------------------
+# Filtros (sin mayúsculas ni tildes importan)
+# ---------------------------------------------------------------------
+filters:
+  # Solo se aplica a fuentes "amplias" (Amazon, Workday, Greenhouse...):
+  # el título tiene que contener alguna de estas palabras.
+  include_title:
+    [software, developer, desarrollador, programador, engineer, engineering, ingeniero,
+     data, datos, analytics, machine learning, ml, ai, cloud, devops, sre, qa, test,
+     automation, security, seguridad, cyber, network, redes, it, ti, sistemas, systems,
+     technical, tecnico, support, soporte, architect, arquitecto, frontend, backend,
+     full stack, mobile, android, ios, web, database, sql, sap, salesforce, erp,
+     product, scrum, intern, pasante, practicante, firmware, hardware, validation]
+  # Se aplica a todas las fuentes
+  exclude_title: [call center, customer service representative, agente de servicio al cliente]
+  exclude_company: []
