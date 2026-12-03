@@ -248,6 +248,17 @@ def main() -> None:
         to_send = sample
         state["meta"]["initialized"] = TODAY
     else:
+        # Fuente agregada recién (ej. un portal nuevo en config.yaml): sus ofertas
+        # actuales se indexan sin mandarlas, para no inundar el chat. Excepción:
+        # empresas con all: true / linkedin.companies, que sí se mandan completas.
+        known = set(state["meta"].get("known_sources") or [])
+        if known:
+            fresh = [j for j in new if j.source not in known and not j.unfiltered]
+            for j in fresh:
+                seen[j.key] = seen[dup_key(j)] = TODAY
+            if fresh:
+                log.info("%d ofertas de fuentes nuevas indexadas sin enviar", len(fresh))
+            new = [j for j in new if j.source in known or j.unfiltered]
         to_send = new[:max_per_run]
         if len(new) > max_per_run:
             log.info("%d quedan para la próxima corrida", len(new) - max_per_run)
@@ -266,6 +277,8 @@ def main() -> None:
                 + html.escape("\n".join(errors)[:3000]))
         state["meta"]["last_alert"] = TODAY
 
+    state["meta"]["known_sources"] = sorted(set(state["meta"].get("known_sources") or [])
+                                            | {j.source for j in raw})
     state["meta"]["last_run"] = TODAY  # solo la fecha: evita un commit por corrida
     if not dry:
         save_state(state, int(cfg.get("keep_days", 45)))
