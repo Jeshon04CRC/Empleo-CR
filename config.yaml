@@ -5,7 +5,7 @@
 # =====================================================================
 
 telegram:
-  max_per_run: 25        # máximo de ofertas por corrida (el resto sale en la siguiente)
+  max_per_run: 30        # máximo de ofertas por corrida (el resto sale en la siguiente)
   delay_seconds: 3.2     # pausa entre mensajes (Telegram limita ~20 msg/min en grupos)
   first_run_sample: 10   # en la primera corrida solo manda estas, el resto lo marca como visto
 
@@ -45,41 +45,108 @@ linkedin:
     - SAP
     - intern software   # pasantías / internships
 
-# ---------------------------------------------------------------------
-# Computrabajo CR: portal local, categoría Informática y Telecom.
-# Agarra empresas ticas que no publican en LinkedIn.
-# ---------------------------------------------------------------------
+  # Empresas de las que querés TODAS las vacantes en CR (sin palabras clave).
+  #   query: lo que se busca en LinkedIn
+  #   match: la empresa del resultado tiene que coincidir con esto (regex)
+  #   hours_back: 720 = últimos 30 días -> la primera vez trae todo lo abierto
+  companies:
+    - { name: BAC, query: "BAC", match: "\\bBAC\\b|Credomatic", hours_back: 720, pages: 4 }
+
+# =====================================================================
+#  PORTALES DE EMPLEO DE COSTA RICA
+# =====================================================================
+# Computrabajo CR, categoría Informática y Telecom
 computrabajo:
   enabled: true
   pages: 2
   urls:
     - https://cr.computrabajo.com/empleos-de-informatica-y-telecom
 
-# ---------------------------------------------------------------------
-# Empresas grandes con API propia. Traen TODAS sus vacantes en CR y el
-# filtro "include_title" de abajo deja pasar solo las tech.
-# ---------------------------------------------------------------------
+# elempleo.com CR: las 50 ofertas más recientes de todo el portal
+# (el filtro include_title deja pasar solo las tech)
+elempleo:
+  enabled: true
+  urls:
+    - https://www.elempleo.com/cr/ofertas-empleo/
+
+# Tecoloco CR, categorías de TI
+tecoloco:
+  enabled: true
+  urls:
+    - https://www.tecoloco.co.cr/trabajo-tecnologias-de-informacion?PerPage=100
+    - https://www.tecoloco.co.cr/empleo-informatica-internet?PerPage=100
+
+# Get on Board: vacantes tech (casi todas remotas) abiertas a gente en CR
+getonbrd:
+  enabled: true
+
+# =====================================================================
+#  PORTALES DIRECTOS DE EMPRESAS
+#  all: true  -> manda TODAS sus vacantes en CR (sin filtro de títulos)
+#  sin all    -> solo las que tengan título tech (ver include_title)
+# =====================================================================
+
+# Cornerstone (csod.com)
+cornerstone:
+  - { name: BAC, corp: talento360, site_id: 4, culture: es-MX, country: cr, all: true }
+
+# Amazon (API propia)
 amazon:
   enabled: true
 
 # Workday: pegá la URL de la página de empleos de la empresa
 workday:
-  - { name: Intel,    url: "https://intel.wd1.myworkdayjobs.com/External" }
-  - { name: HP,       url: "https://hp.wd5.myworkdayjobs.com/ExternalCareerSite" }
-  - { name: Broadcom, url: "https://broadcom.wd1.myworkdayjobs.com/External_Career" }
-  - { name: Akamai,   url: "https://akamai.wd1.myworkdayjobs.com/akamaicareers" }
-  - { name: Equifax,  url: "https://equifax.wd5.myworkdayjobs.com/External" }
-  - { name: Fiserv,   url: "https://fiserv.wd5.myworkdayjobs.com/EXT" }
+  - { name: Intel,            url: "https://intel.wd1.myworkdayjobs.com/External" }
+  - { name: HP,               url: "https://hp.wd5.myworkdayjobs.com/ExternalCareerSite" }
+  - { name: Workday,          url: "https://workday.wd5.myworkdayjobs.com/Workday" }
+  - { name: Johnson Controls, url: "https://jci.wd5.myworkdayjobs.com/JCI" }
+  - { name: Edwards,          url: "https://edwards.wd5.myworkdayjobs.com/EdwardsCareers" }
+  - { name: Huntsman,         url: "https://huntsman.wd1.myworkdayjobs.com/Huntsman" }
+  - { name: World Kinect,     url: "https://wfscorp.wd5.myworkdayjobs.com/wfscareers" }
+  - { name: Medtronic,        url: "https://medtronic.wd1.myworkdayjobs.com/MedtronicCareers" }
+  - { name: Kimberly-Clark,   url: "https://kimberlyclark.wd1.myworkdayjobs.com/GLOBAL" }
+  - { name: Equifax,          url: "https://equifax.wd5.myworkdayjobs.com/External" }
+  - { name: Prysmian,         url: "https://prysmiangroup.wd3.myworkdayjobs.com/Careers" }
+  - { name: Baxter,           url: "https://baxter.wd1.myworkdayjobs.com/baxter" }
+  - { name: Broadcom,         url: "https://broadcom.wd1.myworkdayjobs.com/External_Career" }
+  - { name: Fiserv,           url: "https://fiserv.wd5.myworkdayjobs.com/EXT" }
+  - { name: Kyndryl,          url: "https://kyndryl.wd5.myworkdayjobs.com/KyndrylProfessionalCareers" }
 
 # ATS con API pública. "slug" es el nombre de la empresa en la URL:
-#   boards.greenhouse.io/<slug>   jobs.lever.co/<slug>
-#   jobs.ashbyhq.com/<slug>       jobs.smartrecruiters.com/<slug>
+#   job-boards.greenhouse.io/<slug>   jobs.lever.co/<slug>
+#   jobs.ashbyhq.com/<slug>           jobs.smartrecruiters.com/<slug>
 # latam: true -> también incluye puestos remotos "LATAM"
-greenhouse: []
-#  - { name: EjemploCo, slug: ejemploco }
-lever: []
-ashby: []
-smartrecruiters: []
+greenhouse:
+  - { name: Critical Mass,   slug: criticalmass }
+  - { name: Databricks,      slug: databricks }
+  - { name: Elastic,         slug: elastic }
+  - { name: Sumo Logic,      slug: sumologic }
+  - { name: Greenlight,      slug: greenlightconsulting }
+  - { name: WPP,             slug: wpp }
+  - { name: Armis,           slug: armissecurity }
+lever:
+  - { name: Penumbra,        slug: penumbrainc }
+  - { name: Latin Top Jobs,  slug: ltjgroup }
+  - { name: CSC Generation,  slug: cscgeneration-2 }
+  - { name: FreeBalance,     slug: freebalance.com }
+  - { name: Atmosera,        slug: atmosera }
+  - { name: Bluelight,       slug: bluelightconsulting }
+ashby:
+  - { name: SimSpace,        slug: simspace-corporation }
+  - { name: Pragmatike,      slug: pragmatike }
+  - { name: Owner,           slug: owner }
+  - { name: JBS Dev,         slug: jbs-dev }
+  - { name: Redis,           slug: Redis }
+  - { name: Agent,           slug: agent }
+smartrecruiters:
+  - { name: Experian,        slug: Experian }
+  - { name: ServiceNow,      slug: ServiceNow }
+  - { name: Bosch,           slug: BoschGroup }
+  - { name: The Bridge,      slug: TheBridge1 }
+  - { name: LumenUp,         slug: LumenUP1 }
+  - { name: WNS,             slug: WNSGlobalServices144 }
+  - { name: Check Point,     slug: CheckPointSoftwareTechnologies2 }
+  - { name: Coca-Cola,       slug: TheCoca-ColaCompany }
 
 # ---------------------------------------------------------------------
 # Filtros (sin mayúsculas ni tildes importan)
@@ -91,7 +158,7 @@ filters:
     [software, developer, desarrollador, programador, engineer, engineering, ingeniero,
      data, datos, analytics, machine learning, ml, ai, cloud, devops, sre, qa, test,
      automation, security, seguridad, cyber, network, redes, it, ti, sistemas, systems,
-     technical, tecnico, support, soporte, architect, arquitecto, frontend, backend,
+     technical, tech, tecnologia, tecnologias, support, soporte, architect, arquitecto, frontend, backend,
      full stack, mobile, android, ios, web, database, sql, sap, salesforce, erp,
      product, scrum, intern, pasante, practicante, firmware, hardware, validation]
   # Se aplica a todas las fuentes

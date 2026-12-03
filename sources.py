@@ -11,6 +11,7 @@ import random
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -39,6 +40,7 @@ class Job:
     url: str
     posted: str = ""     # fecha ISO o texto ("Hace 2 horas")
     scoped: bool = True  # True si la fuente ya filtra por puestos tech
+    unfiltered: bool = False  # True = no aplicar filtros de título (empresas en "companies")
 
     @property
     def key(self) -> str:
@@ -127,35 +129,64 @@ def parse_linkedin(html: str) -> list[Job]:
     return list(out.values())
 
 
-def linkedin(session, cfg: dict) -> list[Job]:
+def _linkedin_search(session, keywords: str, cfg: dict, hours: int, pages: int,
+                     company_re: re.Pattern | None = None) -> tuple[dict[str, Job], int]:
     jobs: dict[str, Job] = {}
-    location = cfg.get("location", "Costa Rica")
-    seconds = int(cfg.get("hours_back", 24)) * 3600
-    pages = int(cfg.get("pages_per_keyword", 2))
     failures = 0
+    for page in range(pages):
+        params = {"keywords": keywords, "location": cfg.get("location", "Costa Rica"),
+                  "f_TPR": f"r{hours * 3600}", "start": page * 25}
+        if cfg.get("geo_id"):
+            params["geoId"] = cfg["geo_id"]
+        try:
+            r = request(session, "GET", LINKEDIN_URL, params=params)
+        except Exception as e:  # noqa: BLE001
+            log.warning("LinkedIn '%s' p%d: %s", keywords, page, e)
+            failures += 1
+            break
+        cards = parse_linkedin(r.text)
+        for j in cards:
+            # LinkedIn a veces mezcla remotos de otros países: quedarse con CR
+            if j.location and not CR_RE.search(j.location):
+                continue
+            if company_re and not company_re.search(j.company):
+                continue
+            jobs.setdefault(j.id, j)
+        time.sleep(random.uniform(1.5, 3.5))
+        if len(cards) < 10:
+            break
+    return jobs, failures
+
+
+def linkedin(session, cfg: dict) -> list[Job]:
+    """Búsqueda general por palabras clave tech."""
+    jobs: dict[str, Job] = {}
+    failures = 0
+    hours = int(cfg.get("hours_back", 24))
+    pages = int(cfg.get("pages_per_keyword", 2))
     for kw in cfg.get("keywords", []):
-        for page in range(pages):
-            params = {"keywords": kw, "location": location,
-                      "f_TPR": f"r{seconds}", "start": page * 25}
-            if cfg.get("geo_id"):
-                params["geoId"] = cfg["geo_id"]
-            try:
-                r = request(session, "GET", LINKEDIN_URL, params=params)
-            except Exception as e:  # noqa: BLE001
-                log.warning("LinkedIn '%s' p%d: %s", kw, page, e)
-                failures += 1
-                break
-            cards = parse_linkedin(r.text)
-            for j in cards:
-                # LinkedIn a veces mezcla remotos de otros países: quedarse con CR
-                if not j.location or CR_RE.search(j.location):
-                    jobs.setdefault(j.id, j)
-            time.sleep(random.uniform(1.5, 3.5))
-            if len(cards) < 10:
-                break
+        found, f = _linkedin_search(session, kw, cfg, hours, pages)
+        failures += f
+        for k, j in found.items():
+            jobs.setdefault(k, j)
     if failures and not jobs:
         raise RuntimeError(f"LinkedIn no respondió ({failures} búsquedas fallidas)")
     return list(jobs.values())
+
+
+def linkedin_company(session, cfg: dict, company: dict) -> list[Job]:
+    """TODAS las vacantes de una empresa en Costa Rica, sin filtro de palabras clave."""
+    company_re = re.compile(company.get("match") or re.escape(company["name"]), re.I)
+    found, failures = _linkedin_search(
+        session, company.get("query") or company["name"], cfg,
+        int(company.get("hours_back", cfg.get("hours_back", 24))),
+        int(company.get("pages", 4)), company_re)
+    if failures and not found:
+        raise RuntimeError(f"LinkedIn no respondió para {company['name']}")
+    for j in found.values():
+        j.company = j.company or company["name"]
+        j.unfiltered = True
+    return list(found.values())
 
 
 # --------------------------------------------------------------------------
@@ -235,7 +266,7 @@ def workday_company(session, name: str, url: str, search: str = "Costa Rica") ->
     p = urlparse(url)
     host = p.netloc
     tenant = host.split(".")[0]
-    site = [s for s in p.path.split("/") if s and not re.fullmatch(r"[a-z]{2}-[A-Z]{2}", s)][-1]
+    site = [s for s in p.path.split("/") if s and not re.fullmatch(r"[a-z]{2}(-[A-Z]{2})?", s)][0]
     api = f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
     out, offset = [], 0
     while offset < 200:
@@ -260,6 +291,140 @@ def workday_company(session, name: str, url: str, search: str = "Costa Rica") ->
         if len(posts) < 20 or offset >= int(data.get("total", 0) or 0):
             break
         time.sleep(0.5)
+    return out
+
+
+# --------------------------------------------------------------------------
+# Cornerstone OnDemand (csod.com) — ej. BAC Credomatic (talento360)
+# La página pública entrega una sesión de visitante; con ella se consulta la
+# misma búsqueda de vacantes que hace el navegador, filtrando por país.
+# --------------------------------------------------------------------------
+def cornerstone(session, cfg: dict) -> list[Job]:
+    corp = cfg["corp"]
+    site = int(cfg.get("site_id", 1))
+    culture = cfg.get("culture", "es-MX")
+    country = cfg.get("country", "cr").lower()
+    base = f"https://{corp}.csod.com/ux/ats/careersite/{site}/home"
+    html = request(session, "GET", f"{base}?c={corp}&lang={culture}").text
+    tok = re.search(r'"token"\s*:\s*"([^"]+)"', html)
+    cloud = re.search(r'"cloud"\s*:\s*"(https://[^"]+)"', html)
+    cid = re.search(r'"cultureID"\s*:\s*(\d+)', html)
+    if not tok or not cloud:
+        raise RuntimeError("no se encontró la sesión del portal (¿cambió el sitio?)")
+    headers = {"Authorization": f"Bearer {tok.group(1)}", "Content-Type": "application/json",
+               "Accept": "application/json", "csod-accept-language": culture}
+    out, page = [], 1
+    while page <= 10:
+        body = {"careerSiteId": site, "careerSitePageId": site, "pageNumber": page,
+                "pageSize": 50, "cultureId": int(cid.group(1)) if cid else 1,
+                "searchText": "", "cultureName": culture, "states": [],
+                "countryCodes": [country], "cities": [], "placeID": "", "radius": None,
+                "postingsWithinDays": None, "customFieldCheckboxKeys": [],
+                "customFieldDropdowns": [], "customFieldRadios": []}
+        r = request(session, "POST", cloud.group(1).rstrip("/") + "/rec-job-search/external/jobs",
+                    json=body, headers=headers)
+        data = (r.json() or {}).get("data") or {}
+        reqs = data.get("requisitions") or []
+        for q in reqs:
+            locs = q.get("locations") or []
+            if locs and not any((l.get("country") or "").lower() == country for l in locs):
+                continue
+            loc = "; ".join(", ".join(x for x in [l.get("city"), l.get("state")] if x) for l in locs).strip("; ")
+            d = q.get("postingEffectiveDate") or ""
+            m = re.fullmatch(r"(\d{2})/(\d{2})/(\d{4})", d)
+            out.append(Job(
+                source=cfg.get("name", corp), id=str(q["requisitionId"]),
+                title=" ".join((q.get("displayJobTitle") or "").split()),
+                company=cfg.get("name", corp), location=loc or "Costa Rica",
+                url=f"{base}/requisition/{q['requisitionId']}?c={corp}&lang={culture}",
+                posted=f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else d, scoped=False,
+            ))
+        if len(reqs) < 50 or page * 50 >= int(data.get("totalCount") or 0):
+            break
+        page += 1
+    return out
+
+
+# --------------------------------------------------------------------------
+# Portales de empleo de Costa Rica
+# --------------------------------------------------------------------------
+def parse_elempleo(html: str, base_url: str) -> list[Job]:
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for item in soup.select(".result-item"):
+        a = item.select_one("a.js-offer-title")
+        if not a:
+            continue
+        href = a.get("href", "")
+        m = re.search(r"/(\d+)/?$", href)
+        if not m:
+            continue
+        out.append(Job(
+            source="elempleo", id=m.group(1),
+            title=(a.get("title") or _txt(a)).strip(),
+            company=_txt(item.select_one(".js-offer-company")) or "Empresa confidencial",
+            location=_txt(item.select_one(".js-offer-city")) or "Costa Rica",
+            url=urljoin(base_url, href),
+            posted=_txt(item.select_one(".js-offer-date")).replace("Publicado", "").strip(),
+            scoped=False,
+        ))
+    return out
+
+
+def elempleo(session, cfg: dict) -> list[Job]:
+    out: dict[str, Job] = {}
+    for url in cfg.get("urls") or ["https://www.elempleo.com/cr/ofertas-empleo/"]:
+        for j in parse_elempleo(request(session, "GET", url).text, url):
+            out.setdefault(j.id, j)
+        time.sleep(random.uniform(1, 2))
+    return list(out.values())
+
+
+def parse_tecoloco(html: str, base_url: str) -> list[Job]:
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for card in soup.select(".job-card"):
+        a = card.select_one("h2.title a") or card.select_one("a[jobid]")
+        if not a:
+            continue
+        href = a.get("href", "")
+        jid = a.get("jobid") or (re.search(r"/(\d+)/", href) or [None, None])[1]
+        if not jid:
+            continue
+        out.append(Job(
+            source="Tecoloco", id=str(jid), title=_txt(a),
+            company=_txt(card.select_one(".subtitle")) or "Empresa confidencial",
+            location=_txt(card.select_one(".sub-subtitle span")) or "Costa Rica",
+            url=urljoin(base_url, href),
+        ))
+    return out
+
+
+def tecoloco(session, cfg: dict) -> list[Job]:
+    out: dict[str, Job] = {}
+    for url in cfg.get("urls", []):
+        for j in parse_tecoloco(request(session, "GET", url).text, url):
+            out.setdefault(j.id, j)
+        time.sleep(random.uniform(1, 2))
+    return list(out.values())
+
+
+def getonbrd(session, cfg: dict) -> list[Job]:
+    """Get on Board: vacantes tech (casi todas remotas) abiertas a gente en Costa Rica."""
+    r = request(session, "GET", "https://www.getonbrd.com/api/v0/search/jobs", params={
+        "query": cfg.get("query", ""), "per_page": 100,
+        "country_code": "CR", "expand": '["company"]'})
+    out = []
+    for x in r.json().get("data", []):
+        a = x.get("attributes") or {}
+        company = (((a.get("company") or {}).get("data") or {}).get("attributes") or {}).get("name", "")
+        cities = ", ".join(a.get("location_cities") or []) if isinstance(a.get("location_cities"), list) else ""
+        loc = "Remoto (abierto a CR)" if a.get("remote") else (cities or "Costa Rica")
+        ts = a.get("published_at")
+        posted = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d") if isinstance(ts, (int, float)) else ""
+        out.append(Job("GetOnBoard", x["id"], a.get("title", ""), company or "—", loc,
+                       (x.get("links") or {}).get("public_url") or f"https://www.getonbrd.com/jobs/{x['id']}",
+                       posted, scoped=False))
     return out
 
 

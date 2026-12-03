@@ -140,28 +140,41 @@ def collect(cfg: dict) -> tuple[list[Job], list[str], int]:
     errors: list[str] = []
     attempted = 0
 
-    def run(label, fn, *args):
+    def run(label, fn, *args, keep_all=False):
         nonlocal attempted
         attempted += 1
         try:
             found = fn(session, *args)
-            log.info("%-22s %3d ofertas", label, len(found))
+            if keep_all:  # empresas marcadas con all: true -> sin filtro de títulos
+                for j in found:
+                    j.unfiltered = True
+            log.info("%-30s %3d ofertas", label, len(found))
             jobs.extend(found)
         except Exception as e:  # noqa: BLE001
-            log.warning("%-22s ERROR: %s", label, e)
+            log.warning("%-30s ERROR: %s", label, e)
             errors.append(f"{label}: {e}")
 
-    if cfg.get("linkedin", {}).get("enabled"):
-        run("LinkedIn", sources.linkedin, cfg["linkedin"])
-    if cfg.get("computrabajo", {}).get("enabled"):
-        run("Computrabajo", sources.computrabajo, cfg["computrabajo"])
-    if cfg.get("amazon", {}).get("enabled"):
-        run("Amazon", sources.amazon, cfg["amazon"])
+    li = cfg.get("linkedin") or {}
+    if li.get("enabled"):
+        run("LinkedIn", sources.linkedin, li)
+        for c in li.get("companies") or []:
+            run(f"LinkedIn/{c['name']}", sources.linkedin_company, li, c)
+    for key, fn, label in [("computrabajo", sources.computrabajo, "Computrabajo"),
+                           ("elempleo", sources.elempleo, "elempleo"),
+                           ("tecoloco", sources.tecoloco, "Tecoloco"),
+                           ("getonbrd", sources.getonbrd, "GetOnBoard"),
+                           ("amazon", sources.amazon, "Amazon")]:
+        if (cfg.get(key) or {}).get("enabled"):
+            run(label, fn, cfg[key])
+    for c in cfg.get("cornerstone") or []:
+        run(f"Cornerstone/{c['name']}", sources.cornerstone, c, keep_all=bool(c.get("all")))
     for c in cfg.get("workday") or []:
-        run(f"Workday/{c['name']}", sources.workday_company, c["name"], c["url"])
+        run(f"Workday/{c['name']}", sources.workday_company, c["name"], c["url"],
+            keep_all=bool(c.get("all")))
     for kind, fn in sources.ATS.items():
         for c in cfg.get(kind) or []:
-            run(f"{kind}/{c['name']}", fn, c["name"], c["slug"], bool(c.get("latam")))
+            run(f"{kind}/{c['name']}", fn, c["name"], c["slug"], bool(c.get("latam")),
+                keep_all=bool(c.get("all")))
     return jobs, errors, attempted
 
 
@@ -174,6 +187,9 @@ def apply_filters(jobs: list[Job], cfg: dict) -> list[Job]:
     for j in jobs:
         t, c = f" {norm(j.title)} ", norm(j.company)
         if not j.title or not j.url:
+            continue
+        if j.unfiltered:  # empresas pedidas explícitamente: pasan todas
+            out.append(j)
             continue
         if any(f" {k} " in t for k in exclude) or any(k and k in c for k in exclude_co):
             continue

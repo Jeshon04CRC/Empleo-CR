@@ -5,11 +5,19 @@ Corre en **GitHub Actions** (gratis, en la nube): funciona aunque tu compu esté
 
 **Fuentes:**
 
-- **LinkedIn**: prácticamente todas las empresas, buscando 22 palabras clave tech.
-- **Computrabajo CR**: empresas ticas, en la categoría Informática.
-- **Amazon**: usa su API propia.
-- **Workday**: Intel, HP, Broadcom, Akamai, Equifax y Fiserv.
-- **Greenhouse, Lever, Ashby y SmartRecruiters**: podés agregar cualquier empresa en `config.yaml`.
+- **LinkedIn**: prácticamente todas las empresas, buscando 22 palabras clave tech. Además trae todas las vacantes de BAC.
+- **Portales de empleo de Costa Rica**:
+  - Computrabajo (categoría Informática)
+  - elempleo
+  - Tecoloco (categorías de TI)
+  - Get on Board (puestos remotos abiertos a Costa Rica)
+- **Portales directos de empresas** (unas 45, todas probadas):
+  - **BAC**: su portal propio de Cornerstone, con todas las vacantes de Costa Rica.
+  - **Amazon**: su API propia.
+  - **Workday**: Intel, HP, Workday, Johnson Controls, Edwards, Medtronic, Equifax y más.
+  - **Greenhouse, Lever, Ashby y SmartRecruiters**: Databricks, Experian, ServiceNow, Bosch, Penumbra, Critical Mass y más.
+
+Podés agregar cualquier empresa en `config.yaml`.
 
 Cada oferta llega con título, empresa, ubicación, fecha, hashtags (#Intel, #LinkedIn…) y un botón **Ver oferta**.
 El bot nunca repite ofertas: guarda las que ya mandó en `seen.json`.
@@ -74,6 +82,11 @@ Listo. Ya no necesitás la compu.
 Todo se cambia en **`config.yaml`**. Lo podés editar directo en GitHub con el lápiz.
 
 - **Palabras clave de LinkedIn:** agregá o quitá en `linkedin.keywords`.
+- **Todas las vacantes de una empresa (sin palabras clave):** tenés dos formas.
+  - Ponele `all: true` a la empresa en su sección (`workday`, `greenhouse`, `cornerstone`, etc.).
+  - Agregala en `linkedin.companies`, igual que BAC.
+
+  Esas ofertas no pasan por ningún filtro de título.
 - **Más empresas:**
   - Si la página de empleos de la empresa es `xxx.wd5.myworkdayjobs.com/...`, agregala en `workday`.
   - Si es `boards.greenhouse.io/<slug>`, `jobs.lever.co/<slug>`, `jobs.ashbyhq.com/<slug>` o `jobs.smartrecruiters.com/<slug>`, agregala en la sección que corresponde con su `slug`.
