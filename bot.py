@@ -22,7 +22,7 @@ import re
 import sys
 import time
 import unicodedata
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -124,8 +124,11 @@ def format_job(j: Job) -> str:
     lines = [f"💼 <b>{e(j.title)}</b>", f"🏢 {e(j.company or '—')}"]
     if j.location:
         lines.append(f"📍 {e(j.location)}")
-    if j.posted:
-        lines.append(f"🗓 {e(j.posted[:10] if re.match(r'\d{4}-\d\d-\d\d', j.posted) else j.posted)}")
+    today = datetime.now(CR_TZ).date()
+    d = parse_posted(j.posted, today) or (today if not j.posted else None)
+    if d:
+        lines.append("🗓 " + ("Hoy" if d >= today else "Ayer" if d == today - timedelta(days=1)
+                              else d.strftime("%d/%m/%Y")))
     tags = " ".join(dict.fromkeys(t for t in (hashtag(j.source), hashtag(j.company)) if t))
     lines.append(f"🔎 {e(j.source)}  {tags}".rstrip())
     return "\n".join(lines)
@@ -178,26 +181,92 @@ def collect(cfg: dict) -> tuple[list[Job], list[str], int]:
     return jobs, errors, attempted
 
 
+# --------------------------------------------------------------------------
+# Nivel junior / sin experiencia
+# --------------------------------------------------------------------------
+def _kw_re(words: list[str]) -> re.Pattern | None:
+    words = [norm(w) for w in words or [] if norm(w)]
+    if not words:
+        return None
+    return re.compile(r"\b(" + "|".join(re.escape(w) for w in words) + r")\b")
+
+
 def apply_filters(jobs: list[Job], cfg: dict) -> list[Job]:
     f = cfg.get("filters") or {}
-    include = [norm(k) for k in f.get("include_title") or []]
-    exclude = [norm(k) for k in f.get("exclude_title") or []]
-    exclude_co = [norm(k) for k in f.get("exclude_company") or []]
+    jcfg = cfg.get("junior") or {}
+    include = _kw_re(f.get("include_title"))
+    exclude = _kw_re(f.get("exclude_title"))
+    exclude_co = _kw_re(f.get("exclude_company"))
+    junior_on = jcfg.get("enabled", True)
+    strict = str(jcfg.get("modo", "estricto")).lower().startswith("estricto")
+    senior = _kw_re(jcfg.get("excluir"))
+    junior_kw = _kw_re(jcfg.get("incluir"))
     out = []
     for j in jobs:
-        t, c = f" {norm(j.title)} ", norm(j.company)
         if not j.title or not j.url:
             continue
-        if j.unfiltered:  # empresas pedidas explícitamente: pasan todas
+        t, c = norm(j.title), norm(j.company)
+        if exclude_co and exclude_co.search(c):
+            continue
+        if junior_on:
+            # Puestos senior/jefaturas fuera SIEMPRE (también BAC)
+            if senior and senior.search(t) and not (junior_kw and junior_kw.search(t)):
+                continue
+        if j.unfiltered:  # empresas con all: true (BAC): sin filtro de área ni palabras junior
             out.append(j)
             continue
-        if any(f" {k} " in t for k in exclude) or any(k and k in c for k in exclude_co):
+        if exclude and exclude.search(t):
             continue
         # Fuentes "amplias" (todas las vacantes de una empresa) -> solo títulos tech
-        if not j.scoped and include and not any(f" {k} " in t for k in include):
+        if not j.scoped and include and not include.search(t):
+            continue
+        # Modo estricto: tiene que verse junior (LinkedIn nivel de entrada o palabra junior)
+        if junior_on and strict and not j.junior and not (junior_kw and junior_kw.search(t)):
             continue
         out.append(j)
     return out
+
+
+# --------------------------------------------------------------------------
+# Fechas: cada fuente publica la fecha en un formato distinto
+# --------------------------------------------------------------------------
+CR_TZ = timezone(timedelta(hours=-6))  # Costa Rica, sin horario de verano
+MESES = {"ene": 1, "jan": 1, "feb": 2, "mar": 3, "abr": 4, "apr": 4, "may": 5, "jun": 6,
+         "jul": 7, "ago": 8, "aug": 8, "sep": 9, "set": 9, "oct": 10, "nov": 11,
+         "dic": 12, "dec": 12}
+
+
+def parse_posted(text: str, today: date) -> date | None:
+    s = (text or "").strip()
+    if not s:
+        return None
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        return date(int(m[1]), int(m[2]), int(m[3]))
+    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", s)
+    if m:
+        return date(int(m[3]), int(m[2]), int(m[1]))
+    n = norm(s)
+    m = re.search(r"\b([a-z]{3})[a-z]* (\d{1,2}) (\d{4})\b", n)          # November 30 2026
+    if m and m[1] in MESES:
+        return date(int(m[3]), MESES[m[1]], int(m[2]))
+    m = re.search(r"\b(\d{1,2}) (?:de )?([a-z]{3})[a-z]* (?:de )?(\d{4})\b", n)  # 2 Dic 2026
+    if m and m[2] in MESES:
+        return date(int(m[3]), MESES[m[2]], int(m[1]))
+    if re.search(r"\b(today|hoy|just now|minut|hora|hour)", n):
+        return today
+    if re.search(r"\b(yesterday|ayer)\b", n):
+        return today - timedelta(days=1)
+    m = re.search(r"(\d+)\+? (?:days?|dias?)", n)
+    if m:
+        return today - timedelta(days=int(m[1]))
+    if re.search(r"\b(week|semana|month|mes)", n):
+        return today - timedelta(days=7)
+    return None
+
+
+def is_priority(j: Job, patterns: list[re.Pattern]) -> bool:
+    return any(p.search(j.source) or p.search(j.company) for p in patterns)
 
 
 # --------------------------------------------------------------------------
@@ -215,11 +284,15 @@ def main() -> None:
 
     cfg = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
     tcfg = cfg.get("telegram") or {}
-    max_per_run = int(tcfg.get("max_per_run", 25))
+    max_per_run = int(tcfg.get("max_per_run", 50))
     delay = float(tcfg.get("delay_seconds", 3.2))
+    window = int(cfg.get("ventana_dias", 2))  # 2 = hoy y ayer
+    priority = [re.compile(p, re.I) for p in cfg.get("prioridad") or []]
     state = load_state()
     seen = state["seen"]
-    first_run = not state["meta"].get("initialized")
+    known = set(state["meta"].get("known_sources") or [])
+    today_cr = datetime.now(CR_TZ).date()
+    oldest = today_cr - timedelta(days=window - 1)
 
     raw, errors, attempted = collect(cfg)
     jobs = apply_filters(raw, cfg)
@@ -231,44 +304,47 @@ def main() -> None:
             continue
         batch_keys.add(dup_key(j))
         new.append(j)
-    new.sort(key=lambda j: j.posted if re.match(r"\d{4}-", j.posted or "") else "", reverse=True)
-    log.info("Total: %d recolectadas, %d tras filtros, %d nuevas", len(raw), len(jobs), len(new))
 
-    if first_run and not new:
-        to_send = []  # todavía no hay nada que indexar; se reintenta la próxima corrida
-    elif first_run:
-        # Primera vez: no inundar el grupo. Se marcan todas como vistas y se
-        # mandan solo las más recientes como muestra.
-        sample = new[: int(tcfg.get("first_run_sample", 10))]
-        tg.send(f"🤖 <b>Bot de empleos tech CR activo.</b>\n"
-                f"Indexé {len(new)} ofertas actuales; te mando las {len(sample)} más recientes. "
-                f"De aquí en adelante solo llegan las nuevas.")
-        for j in new:
-            seen[j.key] = seen[dup_key(j)] = TODAY
-        to_send = sample
+    # Solo hoy y ayer. Sin fecha (ej. Tecoloco): cuenta como nueva si la fuente ya
+    # se conocía (apareció desde la corrida anterior); si la fuente es nueva, se
+    # indexa sin enviar para no mandar ofertas viejas.
+    fresh, dated = [], []
+    for j in new:
+        d = parse_posted(j.posted, today_cr)
+        if d is None:
+            if j.source in known:
+                dated.append((j, today_cr))
+            else:
+                fresh.append(j)
+        elif oldest <= d <= today_cr + timedelta(days=1):
+            dated.append((j, d))
+    for j in fresh:
+        seen[j.key] = seen[dup_key(j)] = TODAY
+
+    # Orden: BAC (prioridad) primero, luego las más recientes
+    dated.sort(key=lambda x: (not is_priority(x[0], priority), -x[1].toordinal()))
+    to_send = [j for j, _ in dated][:max_per_run]
+    log.info("Total: %d recolectadas, %d junior/tech, %d nuevas, %d de hoy/ayer",
+             len(raw), len(jobs), len(new), len(dated))
+
+    if not state["meta"].get("initialized"):
+        tg.send("🤖 <b>Bot de empleos junior CR activo.</b>\n"
+                "Te llegan ofertas junior / sin experiencia de hoy y ayer, BAC primero.")
         state["meta"]["initialized"] = TODAY
-    else:
-        # Fuente agregada recién (ej. un portal nuevo en config.yaml): sus ofertas
-        # actuales se indexan sin mandarlas, para no inundar el chat. Excepción:
-        # empresas con all: true / linkedin.companies, que sí se mandan completas.
-        known = set(state["meta"].get("known_sources") or [])
-        if known:
-            fresh = [j for j in new if j.source not in known and not j.unfiltered]
-            for j in fresh:
-                seen[j.key] = seen[dup_key(j)] = TODAY
-            if fresh:
-                log.info("%d ofertas de fuentes nuevas indexadas sin enviar", len(fresh))
-            new = [j for j in new if j.source in known or j.unfiltered]
-        to_send = new[:max_per_run]
-        if len(new) > max_per_run:
-            log.info("%d quedan para la próxima corrida", len(new) - max_per_run)
 
     sent = 0
-    for j in to_send:
-        if tg.send(format_job(j), j.url):
-            seen[j.key] = seen[dup_key(j)] = TODAY
-            sent += 1
-            time.sleep(0 if dry else delay)
+    if to_send:
+        n_pri = sum(1 for j in to_send if is_priority(j, priority))
+        hora = datetime.now(CR_TZ).strftime("%d/%m")
+        extra = f" · {n_pri} de BAC" if n_pri else ""
+        n = len(to_send)
+        tg.send(f"📬 <b>{n} oferta{'s' if n != 1 else ''} junior nueva{'s' if n != 1 else ''}</b>"
+                f" (hoy y ayer, {hora}){extra}")
+        for j in to_send:
+            if tg.send(format_job(j), j.url):
+                seen[j.key] = seen[dup_key(j)] = TODAY
+                sent += 1
+                time.sleep(0 if dry else delay)
     log.info("Enviadas: %d", sent)
 
     # Aviso si TODAS las fuentes fallan (máx. 1 aviso por día)
@@ -277,8 +353,7 @@ def main() -> None:
                 + html.escape("\n".join(errors)[:3000]))
         state["meta"]["last_alert"] = TODAY
 
-    state["meta"]["known_sources"] = sorted(set(state["meta"].get("known_sources") or [])
-                                            | {j.source for j in raw})
+    state["meta"]["known_sources"] = sorted(known | {j.source for j in raw})
     state["meta"]["last_run"] = TODAY  # solo la fecha: evita un commit por corrida
     if not dry:
         save_state(state, int(cfg.get("keep_days", 45)))

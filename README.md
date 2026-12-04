@@ -1,6 +1,6 @@
-# 🤖 Bot de empleos tech en Costa Rica → Telegram
+# 🤖 Bot de empleos tech junior en Costa Rica → Telegram
 
-Cada 30 minutos busca ofertas nuevas en Costa Rica y las manda a tu grupo o canal de Telegram.
+Tres veces al día (8:00, 12:00 y 18:00) busca ofertas **junior / sin experiencia** publicadas **hoy y ayer** en Costa Rica y las manda a Telegram, con **BAC primero**.
 Corre en **GitHub Actions** (gratis, en la nube): funciona aunque tu compu esté apagada.
 
 **Fuentes:**
@@ -45,7 +45,7 @@ El bot nunca repite ofertas: guarda las que ya mandó en `seen.json`.
 ### 4. Subir el código a GitHub
 1. En github.com creá un repo nuevo (ej. `empleos-cr-bot`).
    - **Público (recomendado):** los minutos de Actions son ilimitados. El código no tiene ningún secreto, porque el token va en los *Secrets*.
-   - **Privado:** tenés 2000 min/mes gratis. En ese caso, en `.github/workflows/ofertas.yml` cambiá el cron a `"7 * * * *"` (cada hora).
+   - **Privado:** tenés 2000 min/mes gratis, que alcanzan de sobra para 3 corridas al día.
 2. Subí los archivos de este zip. La opción más fácil es con git:
    ```bash
    cd empleos-cr-bot
@@ -72,7 +72,7 @@ En el repo andá a **Settings → Secrets and variables → Actions → New repo
 3. Volvé a dar **Run workflow**, esta vez sin marcar la casilla. Esa es la primera corrida real:
    - Indexa todas las ofertas actuales.
    - Te manda las 10 más recientes.
-   - Desde ahí, cada 30 min solo llegan las nuevas.
+   - Desde ahí, 3 veces al día llegan las nuevas.
 
 Listo. Ya no necesitás la compu.
 
@@ -94,6 +94,21 @@ Todo se cambia en **`config.yaml`**. Lo podés editar directo en GitHub con el l
   - `exclude_title` bloquea palabras en el título (ej. `senior`, si solo querés puestos junior).
   - `exclude_company` bloquea empresas.
 - **Volumen:** `max_per_run` limita cuántas ofertas se mandan por corrida.
+
+## Junior, fechas, prioridad y horario
+- **Nivel:**
+  - La sección `junior` de `config.yaml` decide qué pasa.
+  - En `modo: estricto` el título tiene que verse junior (junior, intern, pasante, trainee, "Analista I"…), o la oferta tiene que venir de LinkedIn filtrada como *Prácticas* o *Sin experiencia*.
+  - En `modo: flexible` pasa todo lo que no sea senior o jefatura.
+  - A BAC solo se le quitan los puestos senior y las jefaturas.
+- **Fechas:**
+  - `ventana_dias: 2` manda solo ofertas de hoy y ayer.
+  - Ponelo en `1` para recibir solo las de hoy.
+- **Prioridad:** las empresas de la lista `prioridad` salen primero en cada envío.
+- **Horario:**
+  - Se cambia en `.github/workflows/ofertas.yml`, en la línea `cron`.
+  - GitHub usa la hora UTC, así que hay que convertir.
+  - En verano europeo hay que restar una hora más. El archivo trae los valores listos.
 
 ## Si algo falla
 - **Ver qué pasó:** en Actions → la corrida → *Buscar y enviar ofertas*, el log muestra cuántas ofertas trajo cada fuente.

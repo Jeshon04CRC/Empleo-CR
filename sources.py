@@ -41,6 +41,7 @@ class Job:
     posted: str = ""     # fecha ISO o texto ("Hace 2 horas")
     scoped: bool = True  # True si la fuente ya filtra por puestos tech
     unfiltered: bool = False  # True = no aplicar filtros de título (empresas en "companies")
+    junior: bool = False      # True si la fuente confirma nivel de entrada (LinkedIn)
 
     @property
     def key(self) -> str:
@@ -138,6 +139,8 @@ def _linkedin_search(session, keywords: str, cfg: dict, hours: int, pages: int,
                   "f_TPR": f"r{hours * 3600}", "start": page * 25}
         if cfg.get("geo_id"):
             params["geoId"] = cfg["geo_id"]
+        if cfg.get("experience"):
+            params["f_E"] = str(cfg["experience"]).replace(" ", "")  # 1=Prácticas 2=Entry level
         try:
             r = request(session, "GET", LINKEDIN_URL, params=params)
         except Exception as e:  # noqa: BLE001
@@ -151,6 +154,8 @@ def _linkedin_search(session, keywords: str, cfg: dict, hours: int, pages: int,
                 continue
             if company_re and not company_re.search(j.company):
                 continue
+            if cfg.get("experience") and set(str(cfg["experience"]).replace(" ", "").split(",")) <= {"1", "2"}:
+                j.junior = True
             jobs.setdefault(j.id, j)
         time.sleep(random.uniform(1.5, 3.5))
         if len(cards) < 10:
@@ -452,8 +457,10 @@ def lever(session, name, slug, latam=False):
         cats = j.get("categories") or {}
         locs = " / ".join([cats.get("location") or ""] + (cats.get("allLocations") or []))
         if _loc_ok(locs, latam):
+            ts = j.get("createdAt")
+            posted = datetime.fromtimestamp(ts / 1000, timezone.utc).strftime("%Y-%m-%d") if ts else ""
             out.append(Job(name, j["id"], j["text"], name, cats.get("location") or locs,
-                           j["hostedUrl"], scoped=False))
+                           j["hostedUrl"], posted, scoped=False))
     return out
 
 

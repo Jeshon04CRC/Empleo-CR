@@ -1,25 +1,53 @@
 # =====================================================================
-#  Configuración del bot de empleos tech en Costa Rica
+#  Configuración del bot de empleos tech JUNIOR en Costa Rica
 #  Editá este archivo directo en GitHub (ícono del lápiz) y guardá:
 #  la próxima corrida ya usa los cambios.
 # =====================================================================
 
 telegram:
-  max_per_run: 30        # máximo de ofertas por corrida (el resto sale en la siguiente)
+  max_per_run: 50        # máximo de ofertas por corrida
   delay_seconds: 3.2     # pausa entre mensajes (Telegram limita ~20 msg/min en grupos)
-  first_run_sample: 10   # en la primera corrida solo manda estas, el resto lo marca como visto
 
 keep_days: 45            # cuánto tiempo recordar ofertas ya enviadas
 
+# Solo ofertas publicadas hoy y ayer (2 días). 1 = solo hoy.
+ventana_dias: 2
+
+# Estas empresas salen PRIMERO en cada envío (expresiones regulares)
+prioridad: ["\\bBAC\\b", "Credomatic"]
+
+# ---------------------------------------------------------------------
+# Nivel junior / sin experiencia
+#   modo estricto: el título tiene que decir algo junior (junior, intern,
+#                  pasante, trainee, "Analista I"...) o venir de LinkedIn
+#                  filtrado como "Prácticas" / "Sin experiencia".
+#   modo flexible: pasa todo lo que no sea senior/jefatura.
+# BAC: solo se le quitan los puestos senior/jefaturas (pasa el resto).
+# ---------------------------------------------------------------------
+junior:
+  enabled: true
+  modo: estricto
+  incluir:
+    [junior, jr, entry level, entry, trainee, intern, interns, internship, pasante, pasantia,
+     practicante, practica, practicas, becario, becaria, graduate, graduado, recien graduado,
+     egresado, aprendiz, sin experiencia, nivel i, i, nivel 1, asistente, assistant, auxiliar]
+  excluir:
+    [senior, sr, semi senior, ssr, lead, leader, lider, principal, staff, manager, gerente,
+     subgerente, director, directora, head, jefe, jefa, supervisor, supervisora, supervision,
+     coordinador, coordinadora, architect, arquitecto, arquitecta, especialista, specialist,
+     expert, experto, experta, ii, iii, iv, sme, chief, vp, officer, oficial]
+
 # ---------------------------------------------------------------------
 # LinkedIn: la fuente principal. Cubre casi todas las empresas en CR.
-# Cada palabra clave es una búsqueda separada (últimas 24 h).
+# Cada palabra clave es una búsqueda separada (últimas 48 h), filtrada
+# por nivel de experiencia: 1 = Prácticas, 2 = Sin experiencia (entry level).
 # ---------------------------------------------------------------------
 linkedin:
   enabled: true
   location: "Costa Rica"
   geo_id: 101739942      # id de Costa Rica en LinkedIn
-  hours_back: 24
+  experience: "1,2"      # 1 = Prácticas, 2 = Sin experiencia
+  hours_back: 48
   pages_per_keyword: 2   # 25 resultados por página
   keywords:
     - software engineer
@@ -44,13 +72,16 @@ linkedin:
     - Salesforce
     - SAP
     - intern software   # pasantías / internships
+    - junior
+    - trainee
+    - practicante
 
   # Empresas de las que querés TODAS las vacantes en CR (sin palabras clave).
   #   query: lo que se busca en LinkedIn
   #   match: la empresa del resultado tiene que coincidir con esto (regex)
-  #   hours_back: 720 = últimos 30 días -> la primera vez trae todo lo abierto
+  #   (usa el mismo filtro de experiencia de arriba)
   companies:
-    - { name: BAC, query: "BAC", match: "\\bBAC\\b|Credomatic", hours_back: 720, pages: 4 }
+    - { name: BAC, query: "BAC", match: "\\bBAC\\b|Credomatic", hours_back: 48, pages: 2 }
 
 # =====================================================================
 #  PORTALES DE EMPLEO DE COSTA RICA
