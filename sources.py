@@ -6,12 +6,14 @@ sigue con las demás, así que una fuente caída nunca tumba el bot completo.
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from html import unescape
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -40,8 +42,11 @@ class Job:
     url: str
     posted: str = ""     # fecha ISO o texto ("Hace 2 horas")
     scoped: bool = True  # True si la fuente ya filtra por puestos tech
-    unfiltered: bool = False  # True = no aplicar filtros de título (empresas en "companies")
-    junior: bool = False      # True si la fuente confirma nivel de entrada (LinkedIn)
+    description: str = ""
+    detail_url: str = ""
+    experience_months: int | None = None
+    internship: bool = False
+    observed_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     @property
     def key(self) -> str:
@@ -64,12 +69,13 @@ class NotFound(Exception):
     pass
 
 
-def request(session, method: str, url: str, *, retries: int = 3, **kw) -> requests.Response:
+def request(session, method: str, url: str, *, retries: int = 3, timeout: int = 25,
+            **kw) -> requests.Response:
     """Petición con reintentos para 429/5xx/errores de red."""
     last = ""
     for attempt in range(retries):
         try:
-            r = session.request(method, url, timeout=25, **kw)
+            r = session.request(method, url, timeout=timeout, **kw)
         except requests.RequestException as e:
             last = str(e)
         else:
@@ -87,10 +93,92 @@ def _txt(el) -> str:
     return " ".join(el.get_text(" ", strip=True).split()) if el else ""
 
 
+def _description(markup: str) -> str:
+    soup = BeautifulSoup(markup or "", "html.parser")
+    for element in soup.find_all(["br", "p", "li", "div", "h2", "h3", "h4"]):
+        element.append("\n")
+    return "\n".join(line.strip() for line in soup.get_text().splitlines() if line.strip())
+
+
+def _job_postings(data):
+    if isinstance(data, list):
+        for value in data:
+            yield from _job_postings(value)
+    elif isinstance(data, dict):
+        kind = data.get("@type") or []
+        if kind == "JobPosting" or (isinstance(kind, list) and "JobPosting" in kind):
+            yield data
+        yield from _job_postings(data.get("@graph"))
+
+
+DESCRIPTION_SELECTORS = {
+    "LinkedIn": ".show-more-less-html__markup",
+    "Computrabajo": "div.mb40.pb40.bb1:has(h2), .js-o-descr, .job-detail .description",
+    "elempleo": ".description-block, .js-offer-description, .offer-description",
+    "Tecoloco": ".job-description, #job-description",
+    "GetOnBoard": ".gb-job-description, .job-description",
+    "Amazon": ".job-detail, #job-detail",
+}
+
+
+def load_details(job: Job) -> None:
+    """Completa los datos de publicación y requisitos desde el anuncio público."""
+    with make_session() as session:
+        response = request(session, "GET", job.detail_url or job.url, retries=1, timeout=10)
+    if "application/json" in response.headers.get("content-type", ""):
+        info = response.json()
+        if "jobPostingInfo" in info:
+            info = info["jobPostingInfo"] or {}
+            job.description = job.description or _description(info.get("jobDescription") or "")
+            job.posted = job.posted or info.get("postedOn") or ""
+        else:  # Greenhouse
+            job.description = job.description or _description(unescape(info.get("content") or ""))
+            job.posted = info.get("first_published") or job.posted
+        return
+
+    soup = BeautifulSoup(response.text, "html.parser")
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            info = next(_job_postings(json.loads(script.get_text())), None)
+        except ValueError:
+            continue
+        if info is None:
+            continue
+        job.description = job.description or _description(info.get("description") or "")
+        published = info.get("datePosted")
+        if isinstance(published, str) and (len(published) > 10 or not job.posted):
+            job.posted = published
+        employment = info.get("employmentType") or []
+        types = [employment] if isinstance(employment, str) else employment
+        job.internship = any(str(kind).upper() in {"INTERN", "INTERNSHIP"} for kind in types)
+        experience = info.get("experienceRequirements")
+        if isinstance(experience, dict):
+            months = experience.get("monthsOfExperience")
+            if isinstance(months, int) or (isinstance(months, str) and months.isdecimal()):
+                job.experience_months = int(months)
+        elif isinstance(experience, str):
+            job.description = f"{job.description}\n{experience}".strip()
+        break
+
+    selector = DESCRIPTION_SELECTORS.get(job.source)
+    if selector and not job.description:
+        element = soup.select_one(selector)
+        if element:
+            job.description = _description(str(element))
+
+
 # --------------------------------------------------------------------------
 # LinkedIn (endpoint público sin login) — cubre prácticamente todas las empresas
 # --------------------------------------------------------------------------
 LINKEDIN_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+
+
+def _linkedin_posted(card) -> str:
+    stamp = card.select_one("time")
+    if not stamp:
+        return ""
+    exact = stamp.get("datetime", "")
+    return exact if len(exact) > 10 else _txt(stamp) or exact
 
 
 def parse_linkedin(html: str) -> list[Job]:
@@ -101,7 +189,6 @@ def parse_linkedin(html: str) -> list[Job]:
         if not m:
             continue
         jid = m.group(1)
-        t = card.select_one("time")
         out[jid] = Job(
             source="LinkedIn",
             id=jid,
@@ -109,7 +196,8 @@ def parse_linkedin(html: str) -> list[Job]:
             company=_txt(card.select_one(".base-search-card__subtitle")),
             location=_txt(card.select_one(".job-search-card__location")),
             url=f"https://www.linkedin.com/jobs/view/{jid}",
-            posted=t.get("datetime", "") if t else "",
+            posted=_linkedin_posted(card),
+            detail_url=f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{jid}",
         )
     # Variante de tarjeta sin data-entity-urn: sacar el id del enlace
     if not out:
@@ -126,6 +214,8 @@ def parse_linkedin(html: str) -> list[Job]:
                 company=_txt(card.select_one(".base-search-card__subtitle")),
                 location=_txt(card.select_one(".job-search-card__location")),
                 url=f"https://www.linkedin.com/jobs/view/{jid}",
+                posted=_linkedin_posted(card),
+                detail_url=f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{jid}",
             ))
     return list(out.values())
 
@@ -142,7 +232,7 @@ def _linkedin_search(session, keywords: str, cfg: dict, hours: int, pages: int,
         if cfg.get("experience"):
             params["f_E"] = str(cfg["experience"]).replace(" ", "")  # 1=Prácticas 2=Entry level
         try:
-            r = request(session, "GET", LINKEDIN_URL, params=params)
+            r = request(session, "GET", LINKEDIN_URL, params=params, retries=1)
         except Exception as e:  # noqa: BLE001
             log.warning("LinkedIn '%s' p%d: %s", keywords, page, e)
             failures += 1
@@ -154,8 +244,6 @@ def _linkedin_search(session, keywords: str, cfg: dict, hours: int, pages: int,
                 continue
             if company_re and not company_re.search(j.company):
                 continue
-            if cfg.get("experience") and set(str(cfg["experience"]).replace(" ", "").split(",")) <= {"1", "2"}:
-                j.junior = True
             jobs.setdefault(j.id, j)
         time.sleep(random.uniform(1.5, 3.5))
         if len(cards) < 10:
@@ -180,7 +268,7 @@ def linkedin(session, cfg: dict) -> list[Job]:
 
 
 def linkedin_company(session, cfg: dict, company: dict) -> list[Job]:
-    """TODAS las vacantes de una empresa en Costa Rica, sin filtro de palabras clave."""
+    """Vacantes de una empresa en Costa Rica, sin palabras clave de área."""
     company_re = re.compile(company.get("match") or re.escape(company["name"]), re.I)
     found, failures = _linkedin_search(
         session, company.get("query") or company["name"], cfg,
@@ -190,7 +278,6 @@ def linkedin_company(session, cfg: dict, company: dict) -> list[Job]:
         raise RuntimeError(f"LinkedIn no respondió para {company['name']}")
     for j in found.values():
         j.company = j.company or company["name"]
-        j.unfiltered = True
     return list(found.values())
 
 
@@ -260,6 +347,9 @@ def amazon(session, cfg: dict) -> list[Job]:
             location=loc or "Costa Rica",
             url="https://www.amazon.jobs" + j.get("job_path", ""),
             posted=j.get("posted_date", ""), scoped=False,
+            description=_description("\n".join(j.get(key) or "" for key in (
+                "description", "basic_qualifications", "preferred_qualifications",
+            ))),
         ))
     return out
 
@@ -291,6 +381,7 @@ def workday_company(session, name: str, url: str, search: str = "Costa Rica") ->
                 location=loc if CR_RE.search(loc) else "Costa Rica",
                 url=f"https://{host}/{site}{path}",
                 posted=jp.get("postedOn", ""), scoped=False,
+                detail_url=f"https://{host}/wday/cxs/{tenant}/{site}{path}",
             ))
         offset += 20
         if len(posts) < 20 or offset >= int(data.get("total", 0) or 0):
@@ -343,6 +434,7 @@ def cornerstone(session, cfg: dict) -> list[Job]:
                 company=cfg.get("name", corp), location=loc or "Costa Rica",
                 url=f"{base}/requisition/{q['requisitionId']}?c={corp}&lang={culture}",
                 posted=f"{m.group(3)}-{m.group(2)}-{m.group(1)}" if m else d, scoped=False,
+                description=_description(q.get("externalDescription") or ""),
             ))
         if len(reqs) < 50 or page * 50 >= int(data.get("totalCount") or 0):
             break
@@ -426,10 +518,10 @@ def getonbrd(session, cfg: dict) -> list[Job]:
         cities = ", ".join(a.get("location_cities") or []) if isinstance(a.get("location_cities"), list) else ""
         loc = "Remoto (abierto a CR)" if a.get("remote") else (cities or "Costa Rica")
         ts = a.get("published_at")
-        posted = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d") if isinstance(ts, (int, float)) else ""
+        posted = datetime.fromtimestamp(ts, timezone.utc).isoformat() if isinstance(ts, (int, float)) else (ts or "")
         out.append(Job("GetOnBoard", x["id"], a.get("title", ""), company or "—", loc,
                        (x.get("links") or {}).get("public_url") or f"https://www.getonbrd.com/jobs/{x['id']}",
-                       posted, scoped=False))
+                       posted, scoped=False, description=_description(a.get("description") or "")))
     return out
 
 
@@ -443,9 +535,11 @@ def _loc_ok(text: str, latam: bool) -> bool:
 
 
 def greenhouse(session, name, slug, latam=False):
-    r = request(session, "GET", f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs")
+    api = f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs"
+    r = request(session, "GET", api, params={"content": "true"})
     return [Job(name, str(j["id"]), j["title"], name, j["location"]["name"],
-                j["absolute_url"], j.get("updated_at", "")[:10], scoped=False)
+                j["absolute_url"], j.get("first_published") or "", scoped=False,
+                description=_description(unescape(j.get("content") or "")), detail_url=f"{api}/{j['id']}")
             for j in r.json().get("jobs", [])
             if _loc_ok((j.get("location") or {}).get("name", ""), latam)]
 
@@ -458,9 +552,12 @@ def lever(session, name, slug, latam=False):
         locs = " / ".join([cats.get("location") or ""] + (cats.get("allLocations") or []))
         if _loc_ok(locs, latam):
             ts = j.get("createdAt")
-            posted = datetime.fromtimestamp(ts / 1000, timezone.utc).strftime("%Y-%m-%d") if ts else ""
+            posted = datetime.fromtimestamp(ts / 1000, timezone.utc).isoformat() if ts else ""
+            details = "\n".join([j.get("description") or j.get("descriptionPlain") or "",
+                                  *(section.get("content", "") for section in j.get("lists") or []),
+                                  j.get("additional") or j.get("additionalPlain") or ""])
             out.append(Job(name, j["id"], j["text"], name, cats.get("location") or locs,
-                           j["hostedUrl"], posted, scoped=False))
+                           j["hostedUrl"], posted, scoped=False, description=_description(details)))
     return out
 
 
@@ -472,7 +569,9 @@ def ashby(session, name, slug, latam=False):
                           [s.get("location", "") for s in j.get("secondaryLocations") or []])
         if _loc_ok(locs, latam):
             out.append(Job(name, j["id"], j["title"], name, j.get("location", ""),
-                           j.get("jobUrl", ""), (j.get("publishedAt") or "")[:10], scoped=False))
+                           j.get("jobUrl", ""), j.get("publishedAt") or "", scoped=False,
+                           description=_description(j.get("descriptionHtml") or j.get("descriptionPlain") or ""),
+                           internship=j.get("employmentType") == "Intern"))
     return out
 
 
@@ -487,7 +586,7 @@ def smartrecruiters(session, name, slug, latam=False):
             continue
         out.append(Job(name, str(j["id"]), j["name"], name, loc_txt or "Costa Rica",
                        f"https://jobs.smartrecruiters.com/{slug}/{j['id']}",
-                       (j.get("releasedDate") or "")[:10], scoped=False))
+                       j.get("releasedDate") or "", scoped=False))
     return out
 
 

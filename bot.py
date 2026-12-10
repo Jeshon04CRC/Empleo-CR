@@ -1,6 +1,6 @@
 """Bot de ofertas de empleo tech en Costa Rica -> Telegram.
 
-Corre una vez y termina (GitHub Actions lo ejecuta cada 30 min):
+Corre una vez y termina (GitHub Actions lo ejecuta a las 06:00, 12:00 y 18:00 en Costa Rica):
   1. Consulta todas las fuentes activas en config.yaml
   2. Descarta las ofertas ya enviadas (seen.json)
   3. Manda las nuevas al grupo/canal de Telegram
@@ -21,7 +21,7 @@ import os
 import re
 import sys
 import time
-import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -29,6 +29,7 @@ import requests
 import yaml
 
 import sources
+from criteria import CR_TZ, entry_experience, norm, publication_time, spanish_job
 from sources import Job
 
 ROOT = Path(__file__).parent
@@ -62,11 +63,6 @@ def save_state(state: dict, keep_days: int) -> None:
     state["seen"] = {k: v for k, v in state["seen"].items() if v >= cutoff}
     STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=0, sort_keys=True),
                           encoding="utf-8")
-
-
-def norm(s: str) -> str:
-    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", " ", s).strip()
 
 
 def dup_key(j: Job) -> str:
@@ -119,16 +115,16 @@ def hashtag(s: str) -> str:
     return f"#{t}" if t and not t[0].isdigit() else ""
 
 
-def format_job(j: Job) -> str:
+def format_job(j: Job, posted: datetime, today: date, spanish: bool) -> str:
     e = html.escape
     lines = [f"💼 <b>{e(j.title)}</b>", f"🏢 {e(j.company or '—')}"]
     if j.location:
         lines.append(f"📍 {e(j.location)}")
-    today = datetime.now(CR_TZ).date()
-    d = parse_posted(j.posted, today) or (today if not j.posted else None)
-    if d:
-        lines.append("🗓 " + ("Hoy" if d >= today else "Ayer" if d == today - timedelta(days=1)
-                              else d.strftime("%d/%m/%Y")))
+    published_day = posted.astimezone(CR_TZ).date()
+    lines.append("🗓 " + ("Hoy" if published_day == today else "Ayer" if published_day == today - timedelta(days=1)
+                          else published_day.strftime("%d/%m/%Y")))
+    if spanish:
+        lines.append("🗣 Español")
     tags = " ".join(dict.fromkeys(t for t in (hashtag(j.source), hashtag(j.company)) if t))
     lines.append(f"🔎 {e(j.source)}  {tags}".rstrip())
     return "\n".join(lines)
@@ -137,7 +133,7 @@ def format_job(j: Job) -> str:
 # --------------------------------------------------------------------------
 # Recolección
 # --------------------------------------------------------------------------
-def collect(cfg: dict) -> tuple[list[Job], list[str], int]:
+def collect(cfg: dict, hours: int) -> tuple[list[Job], list[str], int]:
     session = sources.make_session()
     jobs: list[Job] = []
     errors: list[str] = []
@@ -148,16 +144,16 @@ def collect(cfg: dict) -> tuple[list[Job], list[str], int]:
         attempted += 1
         try:
             found = fn(session, *args)
-            if keep_all:  # empresas marcadas con all: true -> sin filtro de títulos
+            if keep_all:  # all: true omite solo el filtro de área tech
                 for j in found:
-                    j.unfiltered = True
+                    j.scoped = True
             log.info("%-30s %3d ofertas", label, len(found))
             jobs.extend(found)
         except Exception as e:  # noqa: BLE001
             log.warning("%-30s ERROR: %s", label, e)
             errors.append(f"{label}: {e}")
 
-    li = cfg.get("linkedin") or {}
+    li = {**(cfg.get("linkedin") or {}), "hours_back": hours}
     if li.get("enabled"):
         run("LinkedIn", sources.linkedin, li)
         for c in li.get("companies") or []:
@@ -197,10 +193,7 @@ def apply_filters(jobs: list[Job], cfg: dict) -> list[Job]:
     include = _kw_re(f.get("include_title"))
     exclude = _kw_re(f.get("exclude_title"))
     exclude_co = _kw_re(f.get("exclude_company"))
-    junior_on = jcfg.get("enabled", True)
-    strict = str(jcfg.get("modo", "estricto")).lower().startswith("estricto")
     senior = _kw_re(jcfg.get("excluir"))
-    junior_kw = _kw_re(jcfg.get("incluir"))
     out = []
     for j in jobs:
         if not j.title or not j.url:
@@ -208,65 +201,65 @@ def apply_filters(jobs: list[Job], cfg: dict) -> list[Job]:
         t, c = norm(j.title), norm(j.company)
         if exclude_co and exclude_co.search(c):
             continue
-        if junior_on:
-            # Puestos senior/jefaturas fuera SIEMPRE (también BAC)
-            if senior and senior.search(t) and not (junior_kw and junior_kw.search(t)):
-                continue
-        if j.unfiltered:  # empresas con all: true (BAC): sin filtro de área ni palabras junior
-            out.append(j)
+        if senior and senior.search(t):
             continue
         if exclude and exclude.search(t):
             continue
         # Fuentes "amplias" (todas las vacantes de una empresa) -> solo títulos tech
         if not j.scoped and include and not include.search(t):
             continue
-        # Modo estricto: tiene que verse junior (LinkedIn nivel de entrada o palabra junior)
-        if junior_on and strict and not j.junior and not (junior_kw and junior_kw.search(t)):
-            continue
         out.append(j)
     return out
 
 
 # --------------------------------------------------------------------------
-# Fechas: cada fuente publica la fecha en un formato distinto
+# Selección y orden de envío
 # --------------------------------------------------------------------------
-CR_TZ = timezone(timedelta(hours=-6))  # Costa Rica, sin horario de verano
-MESES = {"ene": 1, "jan": 1, "feb": 2, "mar": 3, "abr": 4, "apr": 4, "may": 5, "jun": 6,
-         "jul": 7, "ago": 8, "aug": 8, "sep": 9, "set": 9, "oct": 10, "nov": 11,
-         "dic": 12, "dec": 12}
+def enrich_job(job: Job) -> None:
+    try:
+        sources.load_details(job)
+    except (requests.RequestException, sources.NotFound, RuntimeError, ValueError) as error:
+        log.debug("No se pudo leer %s: %s", job.key, error)
 
 
-def parse_posted(text: str, today: date) -> date | None:
-    s = (text or "").strip()
-    if not s:
-        return None
-    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", s)
-    if m:
-        return date(int(m[1]), int(m[2]), int(m[3]))
-    m = re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", s)
-    if m:
-        return date(int(m[3]), int(m[2]), int(m[1]))
-    n = norm(s)
-    m = re.search(r"\b([a-z]{3})[a-z]* (\d{1,2}) (\d{4})\b", n)          # November 30 2026
-    if m and m[1] in MESES:
-        return date(int(m[3]), MESES[m[1]], int(m[2]))
-    m = re.search(r"\b(\d{1,2}) (?:de )?([a-z]{3})[a-z]* (?:de )?(\d{4})\b", n)  # 2 Dic 2026
-    if m and m[2] in MESES:
-        return date(int(m[3]), MESES[m[2]], int(m[1]))
-    if re.search(r"\b(today|hoy|just now|minut|hora|hour)", n):
-        return today
-    if re.search(r"\b(yesterday|ayer)\b", n):
-        return today - timedelta(days=1)
-    m = re.search(r"(\d+)\+? (?:days?|dias?)", n)
-    if m:
-        return today - timedelta(days=int(m[1]))
-    if re.search(r"\b(week|semana|month|mes)", n):
-        return today - timedelta(days=7)
-    return None
+def select_jobs(jobs: list[Job], seen: dict, window: timedelta, priority: list[re.Pattern],
+                now: datetime | None = None) -> list[tuple[Job, datetime, bool]]:
+    # Una fecha sin hora puede ganar hasta un día de precisión al abrir el anuncio.
+    cutoff = (now or datetime.now(timezone.utc)) - window
+    oldest = cutoff - timedelta(days=1)
+    candidates = {}
+    needs_details = []
+    for job in jobs:
+        if job.key in seen or dup_key(job) in seen or job.key in candidates or job.internship:
+            continue
+        posted = publication_time(job.posted, job.observed_at)
+        if posted is None or posted >= oldest:
+            candidates[job.key] = job
+            if not job.description or posted is None or posted < cutoff:
+                needs_details.append(job)
 
+    if needs_details:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(enrich_job, needs_details))
 
-def is_priority(j: Job, patterns: list[re.Pattern]) -> bool:
-    return any(p.search(j.source) or p.search(j.company) for p in patterns)
+    now = now or datetime.now(timezone.utc)
+    ranked = []
+    for job in candidates.values():
+        posted = publication_time(job.posted, job.observed_at)
+        if job.internship or posted is None or not now - window <= posted <= now:
+            continue
+        if entry_experience(job.title, job.description, job.experience_months):
+            ranked.append((job, posted, spanish_job(job.description)))
+
+    def rank(offer):
+        job, posted, spanish = offer
+        preferred_company = any(p.search(job.source) or p.search(job.company) for p in priority)
+        return (not spanish, not preferred_company, -posted.timestamp())
+
+    new = {}
+    for offer in sorted(ranked, key=rank):
+        new.setdefault(dup_key(offer[0]), offer)
+    return list(new.values())
 
 
 # --------------------------------------------------------------------------
@@ -286,62 +279,31 @@ def main() -> None:
     tcfg = cfg.get("telegram") or {}
     max_per_run = int(tcfg.get("max_per_run", 50))
     delay = float(tcfg.get("delay_seconds", 3.2))
-    window = int(cfg.get("ventana_dias", 2))  # 2 = hoy y ayer
+    hours = int(cfg.get("ventana_horas", 24))
     priority = [re.compile(p, re.I) for p in cfg.get("prioridad") or []]
     state = load_state()
     seen = state["seen"]
-    known = set(state["meta"].get("known_sources") or [])
-    today_cr = datetime.now(CR_TZ).date()
-    oldest = today_cr - timedelta(days=window - 1)
 
-    raw, errors, attempted = collect(cfg)
+    raw, errors, attempted = collect(cfg, hours)
     jobs = apply_filters(raw, cfg)
-
-    # Nuevas = ni el id ni el par título+empresa se han enviado antes
-    new, batch_keys = [], set()
-    for j in jobs:
-        if j.key in seen or dup_key(j) in seen or dup_key(j) in batch_keys:
-            continue
-        batch_keys.add(dup_key(j))
-        new.append(j)
-
-    # Solo hoy y ayer. Sin fecha (ej. Tecoloco): cuenta como nueva si la fuente ya
-    # se conocía (apareció desde la corrida anterior); si la fuente es nueva, se
-    # indexa sin enviar para no mandar ofertas viejas.
-    fresh, dated = [], []
-    for j in new:
-        d = parse_posted(j.posted, today_cr)
-        if d is None:
-            if j.source in known:
-                dated.append((j, today_cr))
-            else:
-                fresh.append(j)
-        elif oldest <= d <= today_cr + timedelta(days=1):
-            dated.append((j, d))
-    for j in fresh:
-        seen[j.key] = seen[dup_key(j)] = TODAY
-
-    # Orden: BAC (prioridad) primero, luego las más recientes
-    dated.sort(key=lambda x: (not is_priority(x[0], priority), -x[1].toordinal()))
-    to_send = [j for j, _ in dated][:max_per_run]
-    log.info("Total: %d recolectadas, %d junior/tech, %d nuevas, %d de hoy/ayer",
-             len(raw), len(jobs), len(new), len(dated))
+    fresh = select_jobs(jobs, seen, timedelta(hours=hours), priority)
+    to_send = fresh[:max_per_run]
+    log.info("Total: %d recolectadas, %d tras filtrar títulos, %d nuevas junior en las últimas %d h",
+             len(raw), len(jobs), len(fresh), hours)
 
     if not state["meta"].get("initialized"):
         tg.send("🤖 <b>Bot de empleos junior CR activo.</b>\n"
-                "Te llegan ofertas junior / sin experiencia de hoy y ayer, BAC primero.")
+                f"Te llegan ofertas de 0 a 1 año de experiencia de las últimas {hours} horas, primero en español.")
         state["meta"]["initialized"] = TODAY
 
     sent = 0
     if to_send:
-        n_pri = sum(1 for j in to_send if is_priority(j, priority))
-        hora = datetime.now(CR_TZ).strftime("%d/%m")
-        extra = f" · {n_pri} de BAC" if n_pri else ""
         n = len(to_send)
+        today = datetime.now(CR_TZ).date()
         tg.send(f"📬 <b>{n} oferta{'s' if n != 1 else ''} junior nueva{'s' if n != 1 else ''}</b>"
-                f" (hoy y ayer, {hora}){extra}")
-        for j in to_send:
-            if tg.send(format_job(j), j.url):
+                f" (últimas {hours} h)")
+        for j, posted, spanish in to_send:
+            if tg.send(format_job(j, posted, today, spanish), j.url):
                 seen[j.key] = seen[dup_key(j)] = TODAY
                 sent += 1
                 time.sleep(0 if dry else delay)
@@ -353,7 +315,6 @@ def main() -> None:
                 + html.escape("\n".join(errors)[:3000]))
         state["meta"]["last_alert"] = TODAY
 
-    state["meta"]["known_sources"] = sorted(known | {j.source for j in raw})
     state["meta"]["last_run"] = TODAY  # solo la fecha: evita un commit por corrida
     if not dry:
         save_state(state, int(cfg.get("keep_days", 45)))

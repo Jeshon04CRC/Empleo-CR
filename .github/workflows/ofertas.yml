@@ -2,7 +2,7 @@ name: Ofertas de empleo CR
 
 on:
   schedule:
-    - cron: "0 14,18,0 * * *"   # cada 30 min (UTC). GitHub puede atrasarlo unos minutos.
+    - cron: "0 0,12,18 * * *"   # 06:00, 12:00 y 18:00 en Costa Rica (UTC−6)
   workflow_dispatch:          # botón "Run workflow" para correrlo a mano
     inputs:
       prueba:

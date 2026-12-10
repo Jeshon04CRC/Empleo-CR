@@ -10,44 +10,33 @@ telegram:
 
 keep_days: 45            # cuánto tiempo recordar ofertas ya enviadas
 
-# Solo ofertas publicadas hoy y ayer (2 días). 1 = solo hoy.
-ventana_dias: 2
+# Antigüedad máxima desde la publicación.
+ventana_horas: 24
 
-# Estas empresas salen PRIMERO en cada envío (expresiones regulares)
+# Desempate entre ofertas con la misma prioridad de idioma (expresiones regulares).
 prioridad: ["\\bBAC\\b", "Credomatic"]
 
 # ---------------------------------------------------------------------
-# Nivel junior / sin experiencia
-#   modo estricto: el título tiene que decir algo junior (junior, intern,
-#                  pasante, trainee, "Analista I"...) o venir de LinkedIn
-#                  filtrado como "Prácticas" / "Sin experiencia".
-#   modo flexible: pasa todo lo que no sea senior/jefatura.
-# BAC: solo se le quitan los puestos senior/jefaturas (pasa el resto).
+# Empleos de entrada con 0 a 1 año de experiencia acreditado por el anuncio.
+# Estos títulos se descartan incluso si la descripción menciona experiencia inicial.
 # ---------------------------------------------------------------------
 junior:
-  enabled: true
-  modo: estricto
-  incluir:
-    [junior, jr, entry level, entry, trainee, intern, interns, internship, pasante, pasantia,
-     practicante, practica, practicas, becario, becaria, graduate, graduado, recien graduado,
-     egresado, aprendiz, sin experiencia, nivel i, i, nivel 1, asistente, assistant, auxiliar]
   excluir:
     [senior, sr, semi senior, ssr, lead, leader, lider, principal, staff, manager, gerente,
      subgerente, director, directora, head, jefe, jefa, supervisor, supervisora, supervision,
      coordinador, coordinadora, architect, arquitecto, arquitecta, especialista, specialist,
-     expert, experto, experta, ii, iii, iv, sme, chief, vp, officer, oficial]
+     expert, experto, experta, ii, iii, iv, sme, chief, vp, officer, oficial,
+     intern, interns, internship, pasante, pasantia, practicante, practica, practicas, becario, becaria]
 
 # ---------------------------------------------------------------------
 # LinkedIn: la fuente principal. Cubre casi todas las empresas en CR.
-# Cada palabra clave es una búsqueda separada (últimas 48 h), filtrada
-# por nivel de experiencia: 1 = Prácticas, 2 = Sin experiencia (entry level).
+# Cada palabra clave es una búsqueda separada (últimas 24 h, nivel de entrada).
 # ---------------------------------------------------------------------
 linkedin:
   enabled: true
   location: "Costa Rica"
   geo_id: 101739942      # id de Costa Rica en LinkedIn
-  experience: "1,2"      # 1 = Prácticas, 2 = Sin experiencia
-  hours_back: 48
+  experience: "2"        # Nivel de entrada
   pages_per_keyword: 2   # 25 resultados por página
   keywords:
     - software engineer
@@ -71,17 +60,15 @@ linkedin:
     - network engineer
     - Salesforce
     - SAP
-    - intern software   # pasantías / internships
     - junior
     - trainee
-    - practicante
 
-  # Empresas de las que querés TODAS las vacantes en CR (sin palabras clave).
+  # Empresas que querés buscar sin palabras clave de área.
   #   query: lo que se busca en LinkedIn
   #   match: la empresa del resultado tiene que coincidir con esto (regex)
   #   (usa el mismo filtro de experiencia de arriba)
   companies:
-    - { name: BAC, query: "BAC", match: "\\bBAC\\b|Credomatic", hours_back: 48, pages: 2 }
+    - { name: BAC, query: "BAC", match: "\\bBAC\\b|Credomatic", pages: 2 }
 
 # =====================================================================
 #  PORTALES DE EMPLEO DE COSTA RICA
@@ -113,7 +100,7 @@ getonbrd:
 
 # =====================================================================
 #  PORTALES DIRECTOS DE EMPRESAS
-#  all: true  -> manda TODAS sus vacantes en CR (sin filtro de títulos)
+#  all: true  -> busca vacantes de cualquier área en CR, con el mismo filtro junior
 #  sin all    -> solo las que tengan título tech (ver include_title)
 # =====================================================================
 

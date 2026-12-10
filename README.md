@@ -1,18 +1,18 @@
 # 🤖 Bot de empleos tech junior en Costa Rica → Telegram
 
-Tres veces al día (8:00, 12:00 y 18:00) busca ofertas **junior / sin experiencia** publicadas **hoy y ayer** en Costa Rica y las manda a Telegram, con **BAC primero**.
+Todos los días a las **06:00, 12:00 y 18:00, hora de Costa Rica**, busca empleos en Costa Rica publicados en las **últimas 24 horas**. Envía a Telegram los puestos con **0 a 1 año de experiencia** y pone primero los anuncios en español que no exigen otro idioma.
 Corre en **GitHub Actions** (gratis, en la nube): funciona aunque tu compu esté apagada.
 
 **Fuentes:**
 
-- **LinkedIn**: prácticamente todas las empresas, buscando 22 palabras clave tech. Además trae todas las vacantes de BAC.
+- **LinkedIn**: búsquedas por palabras clave tech y por empresa para vacantes de nivel de entrada.
 - **Portales de empleo de Costa Rica**:
   - Computrabajo (categoría Informática)
   - elempleo
   - Tecoloco (categorías de TI)
   - Get on Board (puestos remotos abiertos a Costa Rica)
 - **Portales directos de empresas** (unas 45, todas probadas):
-  - **BAC**: su portal propio de Cornerstone, con todas las vacantes de Costa Rica.
+  - **BAC**: su portal propio de Cornerstone, que se consulta para vacantes de cualquier área en Costa Rica.
   - **Amazon**: su API propia.
   - **Workday**: Intel, HP, Workday, Johnson Controls, Edwards, Medtronic, Equifax y más.
   - **Greenhouse, Lever, Ashby y SmartRecruiters**: Databricks, Experian, ServiceNow, Bosch, Penumbra, Critical Mass y más.
@@ -70,8 +70,7 @@ En el repo andá a **Settings → Secrets and variables → Actions → New repo
 2. Entrá a **Ofertas de empleo CR → Run workflow**, marcá ✅ *Solo mandar un mensaje de prueba* y dale **Run**.
    En el grupo te tiene que llegar "✅ Bot de empleos CR conectado".
 3. Volvé a dar **Run workflow**, esta vez sin marcar la casilla. Esa es la primera corrida real:
-   - Indexa todas las ofertas actuales.
-   - Te manda las 10 más recientes.
+   - Revisa las publicaciones de las últimas 24 horas y te manda las vacantes que cumplen los requisitos.
    - Desde ahí, 3 veces al día llegan las nuevas.
 
 Listo. Ya no necesitás la compu.
@@ -82,11 +81,11 @@ Listo. Ya no necesitás la compu.
 Todo se cambia en **`config.yaml`**. Lo podés editar directo en GitHub con el lápiz.
 
 - **Palabras clave de LinkedIn:** agregá o quitá en `linkedin.keywords`.
-- **Todas las vacantes de una empresa (sin palabras clave):** tenés dos formas.
+- **Buscar en una empresa por fuera del área tech.** Tenés dos formas.
   - Ponele `all: true` a la empresa en su sección (`workday`, `greenhouse`, `cornerstone`, etc.).
   - Agregala en `linkedin.companies`, igual que BAC.
 
-  Esas ofertas no pasan por ningún filtro de título.
+  Los filtros de experiencia, títulos excluidos y antigüedad también se aplican a esas ofertas.
 - **Más empresas:**
   - Si la página de empleos de la empresa es `xxx.wd5.myworkdayjobs.com/...`, agregala en `workday`.
   - Si es `boards.greenhouse.io/<slug>`, `jobs.lever.co/<slug>`, `jobs.ashbyhq.com/<slug>` o `jobs.smartrecruiters.com/<slug>`, agregala en la sección que corresponde con su `slug`.
@@ -96,19 +95,11 @@ Todo se cambia en **`config.yaml`**. Lo podés editar directo en GitHub con el l
 - **Volumen:** `max_per_run` limita cuántas ofertas se mandan por corrida.
 
 ## Junior, fechas, prioridad y horario
-- **Nivel:**
-  - La sección `junior` de `config.yaml` decide qué pasa.
-  - En `modo: estricto` el título tiene que verse junior (junior, intern, pasante, trainee, "Analista I"…), o la oferta tiene que venir de LinkedIn filtrada como *Prácticas* o *Sin experiencia*.
-  - En `modo: flexible` pasa todo lo que no sea senior o jefatura.
-  - A BAC solo se le quitan los puestos senior y las jefaturas.
-- **Fechas:**
-  - `ventana_dias: 2` manda solo ofertas de hoy y ayer.
-  - Ponelo en `1` para recibir solo las de hoy.
-- **Prioridad:** las empresas de la lista `prioridad` salen primero en cada envío.
-- **Horario:**
-  - Se cambia en `.github/workflows/ofertas.yml`, en la línea `cron`.
-  - GitHub usa la hora UTC, así que hay que convertir.
-  - En verano europeo hay que restar una hora más. El archivo trae los valores listos.
+
+- **Experiencia.** El anuncio debe indicar que acepta personas sin experiencia o pide hasta 1 año. Se descartan pasantías, jefaturas y otros títulos de `junior.excluir`.
+- **Antigüedad.** `ventana_horas: 24` aplica a la fecha original que publica la fuente. Cuando una fecha es aproximada, la oferta pasa solo si esa información basta para ubicarla dentro de la ventana.
+- **Idioma.** Los anuncios en español que no exigen otro idioma salen primero. Dentro de cada grupo se aplica la prioridad de empresas, seguida de la antigüedad.
+- **Horario.** El cron de `.github/workflows/ofertas.yml` usa `00:00`, `12:00` y `18:00` UTC, que equivalen a `18:00`, `06:00` y `12:00` en Costa Rica. GitHub Actions puede iniciar una corrida después de la hora programada.
 
 ## Si algo falla
 - **Ver qué pasó:** en Actions → la corrida → *Buscar y enviar ofertas*, el log muestra cuántas ofertas trajo cada fuente.
